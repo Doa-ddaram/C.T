@@ -122,6 +122,7 @@
     .item-body { flex: 1; min-width: 0; cursor: pointer; }
     .item-time { font-size: 0.8rem; color: #2563eb; }
     .item-time .tbd { color: #9ca3af; }
+    .item-time .alarm-badge { margin-left: 6px; color: #b45309; }
     .item-text { word-break: break-word; }
     li.done .item-text { text-decoration: line-through; color: #9ca3af; }
     li.done .item-time { color: #9ca3af; }
@@ -441,6 +442,7 @@
 
     <div class="footer">
       <span id="count"></span>
+      <button class="secondary" id="sendAlarms" title="앞으로 24시간 안에 울릴 알람을 아이폰 단축어로 보냅니다">⏰ 알람 보내기</button>
       <button class="secondary" id="clear">완료 항목 삭제</button>
     </div>
   </div>
@@ -516,6 +518,25 @@
         </div>
       </div>
 
+      <div class="field">
+        <label for="fAlarm">알람 (시작 시간 기준)</label>
+        <select id="fAlarm">
+          <option value="">알람 없음</option>
+          <option value="0">시작 시간에</option>
+          <option value="10">10분 전</option>
+          <option value="30">30분 전</option>
+          <option value="60">1시간 전</option>
+          <option value="90">1시간 30분 전</option>
+          <option value="120">2시간 전</option>
+          <option value="180">3시간 전</option>
+          <option value="240">4시간 전</option>
+          <option value="300">5시간 전</option>
+          <option value="360">6시간 전</option>
+          <option value="480">8시간 전</option>
+          <option value="720">12시간 전</option>
+        </select>
+      </div>
+
       <div class="field" id="scopeField" hidden>
         <label>적용 범위 (저장·삭제)</label>
         <div class="scope">
@@ -582,6 +603,8 @@
         seriesId: t.seriesId ?? null,
         seriesDate: t.seriesDate ?? null,
         canceled: !!t.canceled,
+        // 시작 몇 분 전에 알람을 울릴지. 알람이 없으면 null
+        alarmBefore: Number.isFinite(t.alarmBefore) && t.alarmBefore >= 0 ? t.alarmBefore : null,
       };
     }
 
@@ -655,6 +678,14 @@
     const weekLabel = document.getElementById("weekLabel");
     const countEl = document.getElementById("count");
 
+    // 알람 설정(분)을 짧은 글로 바꾼다. 예: 90 → "1시간 30분 전"
+    function alarmLabel(minutes) {
+      if (minutes === 0) return "시작 시간에";
+      const h = Math.floor(minutes / 60);
+      const m = minutes % 60;
+      return [h ? `${h}시간` : "", m ? `${m}분` : ""].filter(Boolean).join(" ") + " 전";
+    }
+
     function timeSpan(value, tbdText) {
       const span = document.createElement("span");
       if (value) {
@@ -724,6 +755,13 @@
       time.className = "item-time";
       if (todo.seriesId !== null) time.append("🔁 ");
       time.append(timeSpan(todo.startTime, "미정"), " ~ ", timeSpan(todo.endTime, "미정"));
+      if (todo.alarmBefore !== null) {
+        const alarm = document.createElement("span");
+        alarm.className = "alarm-badge";
+        alarm.textContent = "⏰" + alarmLabel(todo.alarmBefore);
+        alarm.title = "알람: " + alarmLabel(todo.alarmBefore);
+        time.append(alarm);
+      }
       if (todo.canceled) {
         const badge = document.createElement("span");
         badge.className = "cancel-badge";
@@ -844,7 +882,8 @@
       if (todo.canceled) item.classList.add("canceled");
       item.textContent = (todo.seriesId !== null ? "🔁" : "") +
         (todo.startTime ? `${todo.startTime} ${todo.text}` : todo.text);
-      item.title = `${todo.startTime || "미정"} ~ ${todo.endTime || "미정"}  ${todo.text}\n눌러서 수정`;
+      item.title = `${todo.startTime || "미정"} ~ ${todo.endTime || "미정"}  ${todo.text}` +
+        (todo.alarmBefore !== null ? `\n⏰ 알람: ${alarmLabel(todo.alarmBefore)}` : "") + "\n눌러서 수정";
       item.addEventListener("click", () => openDialog(todo));
       makeDraggable(item, todo);
       return item;
@@ -1025,6 +1064,7 @@
     const fStartTbd = $("fStartTbd");
     const fEnd = $("fEnd");
     const fEndTbd = $("fEndTbd");
+    const fAlarm = $("fAlarm");
     const scopeField = $("scopeField");
     const errorEl = $("error");
     const deleteBtn = $("deleteBtn");
@@ -1143,6 +1183,14 @@
       fEnd.value = end || "";
       fEndTbd.checked = end === null;
 
+      // 목록에 없는 값(예전에 고른 값 등)도 보이도록 선택지를 더한다
+      const alarm = todo ? todo.alarmBefore : null;
+      const alarmValue = alarm === null ? "" : String(alarm);
+      if (![...fAlarm.options].some((o) => o.value === alarmValue)) {
+        fAlarm.add(new Option(alarmLabel(alarm), alarmValue));
+      }
+      fAlarm.value = alarmValue;
+
       syncDate(); syncStart(); syncEnd(); syncRepeat();
       dialog.showModal();
       fText.focus();
@@ -1175,6 +1223,9 @@
         return showError("끝나는 시간이 시작 시간보다 빠릅니다.");
       }
 
+      const alarmBefore = fAlarm.value === "" ? null : Number(fAlarm.value);
+      if (alarmBefore !== null && !startTime) return showError("알람을 쓰려면 시작 시간을 정해주세요.");
+
       if (makingSeries) {
         const weekdays = [...fWeekdays.querySelectorAll("input:checked")].map((c) => Number(c.value));
         if (weekdays.length === 0) return showError("반복할 요일을 하나 이상 고르세요.");
@@ -1193,17 +1244,17 @@
         dates.forEach((d) => {
           todos.push({
             id: newId(), text, date: d, startTime, endTime, done: false,
-            seriesId, seriesDate: d, canceled: false,
+            seriesId, seriesDate: d, canceled: false, alarmBefore,
           });
         });
       } else if (editing && isManyScope()) {
-        scopeTargets(editing, getScope()).forEach((t) => Object.assign(t, { text, startTime, endTime }));
+        scopeTargets(editing, getScope()).forEach((t) => Object.assign(t, { text, startTime, endTime, alarmBefore }));
       } else if (editing) {
-        Object.assign(editing, { text, date, startTime, endTime });
+        Object.assign(editing, { text, date, startTime, endTime, alarmBefore });
       } else {
         todos.push({
           id: newId(), text, date, startTime, endTime, done: false,
-          seriesId: null, seriesDate: null, canceled: false,
+          seriesId: null, seriesDate: null, canceled: false, alarmBefore,
         });
       }
       save();
@@ -1301,6 +1352,49 @@
       cleanupSeries();
       save();
       render();
+    });
+
+    // ---------- 알람 보내기 (아이폰 단축어) ----------
+    // 시계 앱 알람은 시각만 저장되므로 앞으로 24시간 안에 울릴 알람만 보낸다.
+    // 단축어 "할일 알람"이 받은 글을 줄마다 나눠 시계 앱 알람을 만든다.
+    // 한 줄 형식: "YYYY-MM-DD HH:MM|알람 이름"
+    const ALARM_SHORTCUT = "할일 알람";
+
+    function upcomingAlarms() {
+      const now = new Date();
+      const limit = new Date(now.getTime() + 24 * 3600000);
+      return todos
+        .filter((t) => t.alarmBefore !== null && t.date && t.startTime && !t.done && !t.canceled)
+        .map((t) => {
+          const [h, m] = t.startTime.split(":").map(Number);
+          const start = parseDate(t.date);
+          start.setHours(h, m, 0, 0);
+          return { todo: t, at: new Date(start.getTime() - t.alarmBefore * 60000) };
+        })
+        .filter((a) => a.at > now && a.at <= limit)
+        .sort((a, b) => a.at - b.at);
+    }
+
+    document.getElementById("sendAlarms").addEventListener("click", () => {
+      const alarms = upcomingAlarms();
+      if (alarms.length === 0) {
+        alert("앞으로 24시간 안에 울릴 알람이 없습니다.\n할일을 눌러 '알람'을 정해주세요.");
+        return;
+      }
+      const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      const lines = alarms.map(({ todo, at }) => {
+        // 구분 기호(|)와 줄바꿈은 알람 이름에서 뺀다
+        const title = todo.text.replace(/[|\r\n]+/g, " ").trim();
+        return `${toDateStr(at)} ${hm(at)}|${title} (${todo.startTime} 시작)`;
+      });
+      const preview = alarms.map(({ todo, at }) => `${hm(at)}  ${todo.text}`).join("\n");
+      if (!confirm(`알람 ${alarms.length}개를 단축어 "${ALARM_SHORTCUT}"로 보낼까요?\n\n${preview}`)) return;
+
+      const payload = lines.join("\n");
+      // 단축어가 열리지 않을 때를 대비해 클립보드에도 복사해 둔다
+      try { navigator.clipboard?.writeText(payload).catch(() => {}); } catch (e) {}
+      location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent(ALARM_SHORTCUT) +
+        "&input=text&text=" + encodeURIComponent(payload);
     });
 
     render();
