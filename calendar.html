@@ -356,6 +356,7 @@
       border-radius: 8px;
       margin: 0 0 14px;
     }
+    .hint { font-size: 0.8rem; color: #6b7280; margin: 4px 0 0; }
     .scope { display: flex; flex-direction: column; gap: 4px; }
     .scope label { font-size: 0.9rem; display: flex; align-items: center; gap: 6px; cursor: pointer; }
     button.danger { background: #fff; color: #dc2626; border: 1px solid #fecaca; }
@@ -463,7 +464,7 @@
       </div>
 
       <div class="repeat-box" id="repeatBox" hidden>
-        <div class="field">
+        <div class="field" id="weekdaysField">
           <label>반복 요일</label>
           <div class="weekday-picks" id="fWeekdays">
             <label><input type="checkbox" value="0"> 월</label>
@@ -475,7 +476,7 @@
             <label><input type="checkbox" value="6"> 일</label>
           </div>
         </div>
-        <div class="field">
+        <div class="field" id="intervalField">
           <label for="fInterval">반복 간격</label>
           <select id="fInterval">
             <option value="1">매주</option>
@@ -491,6 +492,7 @@
             <span>~</span>
             <input type="date" id="fRepeatEnd" title="반복 종료일">
           </div>
+          <p class="hint" id="periodHint" hidden>기간을 늘리면 늘어난 날짜에 반복이 생기고, 줄이면 기간 밖 반복은 지워집니다.</p>
         </div>
       </div>
 
@@ -1054,6 +1056,9 @@
     const fRepeat = $("fRepeat");
     const repeatBox = $("repeatBox");
     const fWeekdays = $("fWeekdays");
+    const weekdaysField = $("weekdaysField");
+    const intervalField = $("intervalField");
+    const periodHint = $("periodHint");
     const fInterval = $("fInterval");
     const fRepeatStart = $("fRepeatStart");
     const fRepeatEnd = $("fRepeatEnd");
@@ -1096,26 +1101,38 @@
       fDate.disabled = isManyScope() || fDateTbd.checked;
     }
     fDateTbd.addEventListener("change", syncDate);
-    form.querySelectorAll('input[name="scope"]').forEach((r) => r.addEventListener("change", syncDate));
+    // 반복 일정 수정에서 '모든 반복'을 고르면 반복 기간을 바꿀 수 있다
+    function isPeriodEdit() {
+      return !!(editing && editing.seriesId !== null && getScope() === "all" && series[editing.seriesId]);
+    }
 
     // 반복 일정을 켜면 날짜 대신 반복 설정을 보여준다
     function syncRepeat() {
-      repeatBox.hidden = !fRepeat.checked;
-      dateField.hidden = fRepeat.checked;
+      const periodEdit = isPeriodEdit();
+      repeatBox.hidden = !(fRepeat.checked || periodEdit);
+      dateField.hidden = fRepeat.checked || periodEdit;
+      // 이미 만든 반복은 요일·간격을 바꾸지 않고 기간만 바꾼다
+      weekdaysField.hidden = periodEdit;
+      intervalField.hidden = periodEdit;
+      periodHint.hidden = !periodEdit;
     }
+    form.querySelectorAll('input[name="scope"]').forEach((r) => r.addEventListener("change", () => {
+      syncDate(); syncRepeat();
+    }));
     fRepeat.addEventListener("change", syncRepeat);
 
     // 반복 날짜 목록. 기간이 너무 길면 null
-    function repeatDates(startStr, endStr, weekdays, interval) {
+    // anchorStr: 간격을 셀 기준 날짜(이 날짜가 있는 주가 1번째 주). 없으면 시작일
+    function repeatDates(startStr, endStr, weekdays, interval, anchorStr) {
       const start = parseDate(startStr);
       const end = parseDate(endStr);
       if ((end - start) / 86400000 > 366 * 3) return null;
-      const baseMonday = mondayOf(start);
+      const baseMonday = mondayOf(parseDate(anchorStr || startStr));
       const dates = [];
       for (let d = start; d <= end; d = addDays(d, 1)) {
         const weekIndex = Math.round((mondayOf(d) - baseMonday) / (7 * 86400000));
         const dow = (d.getDay() + 6) % 7;
-        if (weekIndex % interval === 0 && weekdays.includes(dow)) dates.push(toDateStr(d));
+        if (((weekIndex % interval) + interval) % interval === 0 && weekdays.includes(dow)) dates.push(toDateStr(d));
       }
       return dates;
     }
@@ -1164,8 +1181,9 @@
       repeatToggleField.hidden = !!todo;
       fRepeat.checked = false;
       const base = d || toDateStr(new Date());
-      fRepeatStart.value = base;
-      fRepeatEnd.value = toDateStr(addDays(parseDate(base), 27));
+      const def = isSeries ? series[todo.seriesId] : null;
+      fRepeatStart.value = def ? def.start : base;
+      fRepeatEnd.value = def ? def.end : toDateStr(addDays(parseDate(base), 27));
       fInterval.value = "1";
       const baseDow = (parseDate(base).getDay() + 6) % 7;
       fWeekdays.querySelectorAll("input").forEach((c) => { c.checked = Number(c.value) === baseDow; });
@@ -1247,6 +1265,8 @@
             seriesId, seriesDate: d, canceled: false, alarmBefore,
           });
         });
+      } else if (editing && isPeriodEdit()) {
+        if (!applyPeriodEdit(editing.seriesId, { text, startTime, endTime, alarmBefore })) return;
       } else if (editing && isManyScope()) {
         scopeTargets(editing, getScope()).forEach((t) => Object.assign(t, { text, startTime, endTime, alarmBefore }));
       } else if (editing) {
@@ -1261,6 +1281,44 @@
       dialog.close();
       render();
     });
+
+    // 반복 기간을 바꾼다. 늘어난 기간에는 새 반복을 만들고, 기간 밖 반복은 확인 후 지운다.
+    // 원래 기간 안에서 사용자가 지운 날짜는 되살리지 않는다. 실패하면 false
+    function applyPeriodEdit(seriesId, fields) {
+      const def = series[seriesId];
+      const ns = fRepeatStart.value;
+      const ne = fRepeatEnd.value;
+      if (!ns || !ne) { showError("반복 기간의 시작일과 종료일을 고르세요."); return false; }
+      if (ne < ns) { showError("반복 종료일이 시작일보다 빠릅니다."); return false; }
+      // 간격(2주마다 등)이 어긋나지 않게 처음 기준 주를 그대로 쓴다
+      const anchor = def.anchor || def.start;
+      const dates = repeatDates(ns, ne, def.weekdays, def.interval, anchor);
+      if (dates === null) { showError("반복 기간은 3년 이내로 정해주세요."); return false; }
+      if (dates.length === 0) { showError("이 기간에는 반복 요일이 없습니다."); return false; }
+
+      const members = todos.filter((t) => t.seriesId === seriesId);
+      const outside = members.filter((t) => t.seriesDate && (t.seriesDate < ns || t.seriesDate > ne));
+      if (outside.length > 0 &&
+          !confirm(`바뀐 기간 밖의 반복 일정 ${outside.length}개가 삭제됩니다. 계속할까요?`)) return false;
+
+      const have = new Set(members.map((t) => t.seriesDate));
+      const added = dates.filter((d) => !have.has(d) && (d < def.start || d > def.end));
+
+      const outIds = new Set(outside.map((t) => t.id));
+      todos = todos.filter((t) => !outIds.has(t.id));
+      todos.forEach((t) => { if (t.seriesId === seriesId) Object.assign(t, fields); });
+      added.forEach((d) => {
+        todos.push({
+          id: newId(), ...fields, date: d, done: false,
+          seriesId, seriesDate: d, canceled: false,
+        });
+      });
+
+      def.start = ns;
+      def.end = ne;
+      if (anchor !== ns) def.anchor = anchor; else delete def.anchor;
+      return true;
+    }
 
     deleteBtn.addEventListener("click", () => {
       if (!editing) return;
