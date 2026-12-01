@@ -43,6 +43,7 @@
     .topnav a[aria-current="page"] { background: #2563eb; color: #fff; }
 
     header { margin: 8px 0 24px; }
+    .header-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
     .today-small { margin: 0; color: #6b7280; }
     h1 { margin: 4px 0 0; font-size: 1.8rem; }
 
@@ -81,6 +82,86 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+
+    button {
+      padding: 9px 14px;
+      border: none;
+      border-radius: 8px;
+      background: #2563eb;
+      color: #fff;
+      font-size: 0.95rem;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    button:hover { background: #1d4ed8; }
+    button.secondary { background: #fff; color: #1f2937; border: 1px solid #d1d5db; }
+    button.secondary:hover { background: #f3f4f6; }
+    button.danger { background: #fff; color: #dc2626; border: 1px solid #fecaca; }
+    button.danger:hover { background: #fee2e2; }
+
+    /* 오른쪽 위 백업 버튼. 백업한 지 오래됐으면 빨간 점을 붙인다 */
+    .backup-open { position: relative; flex-shrink: 0; padding: 6px 12px; font-size: 0.9rem; }
+    .backup-open.due::after {
+      content: "";
+      position: absolute;
+      top: -3px;
+      right: -3px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ef4444;
+      border: 2px solid #f3f4f6;
+    }
+
+    /* 도움말 (접었다 펴는 항목) */
+    .help { margin-top: 28px; }
+    .help h2 { margin: 0 0 10px; font-size: 1rem; color: #6b7280; }
+    .help details {
+      background: #fff;
+      border-radius: 12px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+      margin-bottom: 8px;
+    }
+    .help summary { padding: 14px 16px; cursor: pointer; font-weight: 600; }
+    .help-body { padding: 0 16px 14px; font-size: 0.9rem; line-height: 1.6; color: #374151; }
+    .help-body ol, .help-body ul { margin: 6px 0; padding-left: 20px; }
+    .help-body li { margin-bottom: 4px; }
+    .help-body p { margin: 6px 0; }
+    .help-body code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; font-size: 0.85rem; }
+    .help-body a { color: #2563eb; }
+
+    /* 옆에서 열리는 백업 창 */
+    dialog.drawer {
+      margin: 0 0 0 auto;
+      width: min(380px, 90vw);
+      max-width: none;
+      height: 100%;
+      max-height: none;
+      border: none;
+      padding: 20px;
+      background: #fff;
+      color: inherit;
+      box-shadow: -4px 0 16px rgba(0, 0, 0, 0.12);
+      overflow-y: auto;
+    }
+    dialog.drawer[open] { animation: slide-in 0.2s ease-out; }
+    @keyframes slide-in { from { transform: translateX(100%); } to { transform: translateX(0); } }
+    dialog.drawer::backdrop { background: rgba(0, 0, 0, 0.35); }
+    .drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .drawer-head h2 { margin: 0; font-size: 1.2rem; }
+    .drawer section { border-top: 1px solid #e5e7eb; padding: 16px 0; }
+    .drawer h3 { margin: 0 0 6px; font-size: 1rem; }
+    .drawer .hint { margin: 0 0 10px; font-size: 0.85rem; color: #6b7280; line-height: 1.5; }
+    .drawer .full { width: 100%; }
+    .last-backup { margin: 0 0 16px; font-size: 0.9rem; color: #374151; }
+    .last-backup.due { color: #dc2626; }
+    .import-panel { margin-top: 12px; padding: 12px; border-radius: 10px; background: #f9fafb; }
+    .import-summary { margin: 0 0 12px; font-size: 0.9rem; line-height: 1.5; white-space: pre-line; }
+    .import-choice { margin-bottom: 10px; }
+    .import-choice .hint { margin: 4px 0 0; }
+    .backup-msg { margin: 12px 0 0; font-size: 0.9rem; line-height: 1.5; white-space: pre-line; }
+    .backup-msg.error { color: #dc2626; }
+    .backup-msg.ok { color: #166534; }
   </style>
 </head>
 <body>
@@ -93,7 +174,10 @@
 
   <div class="app">
     <header>
-      <p class="today-small">오늘은</p>
+      <div class="header-top">
+        <p class="today-small">오늘은</p>
+        <button class="secondary backup-open" id="openBackup" title="백업 · 불러오기">💾 백업</button>
+      </div>
       <h1 id="todayLabel"></h1>
     </header>
 
@@ -117,7 +201,91 @@
         <p class="card-preview" id="diaryPreview" hidden></p>
       </a>
     </div>
+
+    <section class="help" aria-labelledby="helpTitle">
+      <h2 id="helpTitle">도움말</h2>
+
+      <details>
+        <summary>⏰ 알람 연결 — 아이폰</summary>
+        <div class="help-body">
+          <p>웹페이지는 혼자 알람을 울릴 수 없어서, 아이폰 <b>단축어</b> 앱이 대신 시계 앱에 알람을 만듭니다.</p>
+          <ol>
+            <li>캘린더에서 할일을 눌러 <b>알람</b> 칸에서 <code>1시간 전</code> 같은 값을 고릅니다. 시작 시간이 있어야 합니다.</li>
+            <li>캘린더 아래쪽 <b>⏰ 알람 보내기</b>를 누르면 앞으로 24시간 안의 알람이 단축어 <code>할일 알람</code>으로 넘어갑니다.</li>
+            <li>시계 앱 알람은 날짜 없이 시각만 저장되므로 <b>하루 한 번(예: 자기 전)</b> 눌러 주세요.</li>
+          </ol>
+          <p><b>단축어 <code>할일 알람</code> 만들기 (처음 한 번)</b><br>
+            단축어 앱 → <code>+</code> → 이름을 <code>할일 알람</code>으로 정하고 아래 동작을 차례로 넣습니다.</p>
+          <ol>
+            <li><b>텍스트 분리</b> — 단축어 입력을 <code>새로운 줄</code>로 분리</li>
+            <li><b>각 항목에 대해 반복</b> — 3~7번은 반복 안쪽에 넣습니다</li>
+            <li><b>텍스트 분리</b> — 반복 항목을 <code>사용자화</code> <code>|</code>로 분리</li>
+            <li><b>목록에서 항목 가져오기</b> — 3번 결과의 첫 번째 항목</li>
+            <li><b>입력에서 날짜 가져오기</b> — 4번 결과에서</li>
+            <li><b>목록에서 항목 가져오기</b> — 3번 결과의 마지막 항목</li>
+            <li><b>알람 생성</b> — 시간은 5번 날짜, 레이블은 6번 항목</li>
+          </ol>
+          <p>처음 실행할 때 알람을 만들어도 되는지 물으면 <b>항상 허용</b>을 누르세요.
+            사진이 있는 자세한 설명은 <a href="https://github.com/Doa-ddaram/C.T#아이폰-알람-연동-단축어" target="_blank" rel="noopener">README</a>에 있습니다.</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>⏰ 알람 연결 — 갤럭시</summary>
+        <div class="help-body">
+          <p>갤럭시(안드로이드) 알람 연결은 준비 중입니다. 지금은 시계 앱에 직접 알람을 맞춰 주세요.</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>💾 백업하기</summary>
+        <div class="help-body">
+          <p>모든 기록은 이 브라우저 안에만 저장됩니다. 사이트 데이터를 지우거나 휴대폰을 바꾸면 사라지니 가끔 백업해 주세요.</p>
+          <ul>
+            <li>오른쪽 위 <b>💾 백업</b> → <b>백업 파일 만들기</b>. 휴대폰에서는 공유 창이 뜨면 <b>파일에 저장</b>을 고르세요.</li>
+            <li>불러오기는 두 가지입니다. <b>합치기</b>는 지금 기록을 두고 백업에만 있는 것을 더하고, <b>덮어쓰기</b>는 지금 기록을 백업 내용으로 바꿉니다.</li>
+            <li>휴대폰에서 만든 백업을 PC에서 <b>합치기</b>로 불러오면 같은 기록을 이어서 볼 수 있습니다.</li>
+            <li>마지막 백업이 7일 넘게 지나면 💾 버튼에 빨간 점이 생기고, 캘린더의 알람 보내기에서도 백업할지 묻습니다.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
   </div>
+
+  <dialog class="drawer" id="backupDrawer" aria-labelledby="backupTitle">
+    <div class="drawer-head">
+      <h2 id="backupTitle">💾 백업</h2>
+      <button class="secondary" id="closeBackup" aria-label="닫기">✕</button>
+    </div>
+    <p class="last-backup" id="lastBackup"></p>
+
+    <section>
+      <h3>내보내기</h3>
+      <p class="hint">할일 · 반복 일정 · 하루 마무리 · 일기를 파일 하나로 저장합니다. 휴대폰에서는 공유 창에서 <b>파일에 저장</b>을 고르세요.</p>
+      <button class="full" id="exportBtn">백업 파일 만들기</button>
+    </section>
+
+    <section>
+      <h3>불러오기</h3>
+      <p class="hint">백업 파일을 고른 뒤 합치기나 덮어쓰기를 선택합니다.</p>
+      <button class="secondary full" id="pickBtn">백업 파일 고르기</button>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden>
+
+      <div class="import-panel" id="importPanel" hidden>
+        <p class="import-summary" id="importSummary"></p>
+        <div class="import-choice">
+          <button class="full" id="mergeBtn">합치기</button>
+          <p class="hint">지금 기록은 그대로 두고 백업에만 있는 것을 더합니다. 같은 날짜의 하루 마무리 · 일기는 더 최근에 고친 쪽을 남깁니다.</p>
+        </div>
+        <div class="import-choice">
+          <button class="danger full" id="overwriteBtn">덮어쓰기</button>
+          <p class="hint">지금 기록을 모두 지우고 백업 내용으로 바꿉니다. 먼저 위의 <b>백업 파일 만들기</b>로 지금 기록을 저장해 두세요.</p>
+        </div>
+        <button class="secondary full" id="cancelImport">취소</button>
+      </div>
+      <p class="backup-msg" id="backupMsg" role="status" hidden></p>
+    </section>
+  </dialog>
 
   <script>
     const DAY_NAMES = ["일", "월", "화", "수", "목", "금", "토"];
@@ -198,10 +366,361 @@
       }
     }
 
-    render();
+    // ---------- 백업 (내보내기 · 불러오기) ----------
+    // 메인은 다른 페이지의 데이터를 읽기만 하지만, 백업 불러오기만은 예외로 모든 키를 쓴다.
+    // 백업 파일 형식: { app: "C.T", version: 1, exportedAt: "YYYY-MM-DD HH:MM", data: { 키: 값 } }
+    const BACKUP_APP = "C.T";
+    const BACKUP_VERSION = 1;
+    const BACKUP_JSON_KEYS = ["calendarTodos", "calendarSeries", "dailyReviews", "diaryEntries"];
+    const BACKUP_TEXT_KEYS = ["calendarView", "calendarLayout"]; // JSON이 아닌 글자 그대로 저장된 키
+    const BACKUP_DUE_DAYS = 7;
+
+    function parseDate(str) {
+      const [y, m, d] = str.split("-").map(Number);
+      return new Date(y, m - 1, d);
+    }
+
+    function loadLastBackup() {
+      try {
+        const v = Number(localStorage.getItem("lastBackupAt"));
+        return Number.isFinite(v) && v > 0 ? v : null;
+      } catch (e) { return null; }
+    }
+
+    // 마지막 백업이 며칠 전인지 (현지 날짜 기준). 한 번도 안 했으면 null
+    function daysSinceBackup() {
+      const last = loadLastBackup();
+      if (last === null) return null;
+      const today = parseDate(toDateStr(new Date()));
+      const day = parseDate(toDateStr(new Date(last)));
+      return Math.round((today - day) / 86400000);
+    }
+
+    function isBackupDue() {
+      const days = daysSinceBackup();
+      return days === null || days >= BACKUP_DUE_DAYS;
+    }
+
+    function buildBackup(now) {
+      const data = {};
+      for (const key of BACKUP_JSON_KEYS) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) data[key] = JSON.parse(raw);
+        } catch (e) {}
+      }
+      for (const key of BACKUP_TEXT_KEYS) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) data[key] = raw;
+        } catch (e) {}
+      }
+      const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      return { app: BACKUP_APP, version: BACKUP_VERSION, exportedAt: `${toDateStr(now)} ${hm}`, data };
+    }
+
+    function downloadFile(file) {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    // 백업 파일을 만든다. 휴대폰은 공유 창, 그 밖에는 내려받기. 사용자가 공유를 취소하면 false
+    async function exportBackup() {
+      const now = new Date();
+      const json = JSON.stringify(buildBackup(now), null, 1);
+      const name = `CT-백업-${toDateStr(now)}.json`;
+      const file = new File([json], name, { type: "application/json" });
+      // 브라우저가 이 사이트 데이터를 함부로 지우지 않게 요청한다 (보장되지는 않음)
+      try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
+
+      const touch = window.matchMedia("(pointer: coarse)").matches;
+      let shared = false;
+      if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: name });
+          shared = true;
+        } catch (e) {
+          if (e && e.name === "AbortError") return false;
+        }
+      }
+      if (!shared) downloadFile(file);
+      try { localStorage.setItem("lastBackupAt", String(Date.now())); } catch (e) {}
+      return true;
+    }
+
+    // ----- 불러오기: 파일 검사와 정리 -----
+    const isPlainObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
+
+    // calendar.html의 normalize와 같다. 예전 데이터에 없는 항목은 기본값으로 채운다
+    function normalizeTodo(t) {
+      return {
+        id: t.id,
+        text: t.text,
+        date: t.date ?? null,
+        startTime: t.startTime ?? null,
+        endTime: t.endTime ?? null,
+        done: !!t.done,
+        seriesId: t.seriesId ?? null,
+        seriesDate: t.seriesDate ?? null,
+        canceled: !!t.canceled,
+        alarmBefore: Number.isFinite(t.alarmBefore) && t.alarmBefore >= 0 ? t.alarmBefore : null,
+      };
+    }
+
+    function cleanTodos(list) {
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((t) => isPlainObject(t) && (typeof t.id === "number" || typeof t.id === "string") &&
+          typeof t.text === "string")
+        .map(normalizeTodo);
+    }
+
+    function cleanSeries(obj) {
+      const out = {};
+      if (!isPlainObject(obj)) return out;
+      for (const [id, def] of Object.entries(obj)) {
+        if (isPlainObject(def) && Array.isArray(def.weekdays) && Number.isFinite(def.interval) &&
+            typeof def.start === "string" && typeof def.end === "string") out[id] = def;
+      }
+      return out;
+    }
+
+    function cleanByDate(obj) {
+      const out = {};
+      if (!isPlainObject(obj)) return out;
+      for (const [date, entry] of Object.entries(obj)) {
+        if (DATE_KEY.test(date) && isPlainObject(entry)) out[date] = entry;
+      }
+      return out;
+    }
+
+    // 백업 파일 글을 검사해서 정리된 데이터로 바꾼다. 문제가 있으면 오류를 던진다
+    function parseBackup(text) {
+      let obj;
+      try { obj = JSON.parse(text); } catch (e) { throw new Error("백업 파일을 읽을 수 없습니다. 파일이 손상되었을 수 있어요."); }
+      if (!isPlainObject(obj) || obj.app !== BACKUP_APP || !isPlainObject(obj.data)) {
+        throw new Error("C.T 백업 파일이 아닙니다.");
+      }
+      if (!Number.isFinite(obj.version) || obj.version > BACKUP_VERSION) {
+        throw new Error("더 새 버전의 앱에서 만든 백업입니다. 페이지를 새로 고친 뒤 다시 시도하세요.");
+      }
+      const d = obj.data;
+      const data = {};
+      if ("calendarTodos" in d) data.calendarTodos = cleanTodos(d.calendarTodos);
+      if ("calendarSeries" in d) data.calendarSeries = cleanSeries(d.calendarSeries);
+      if ("dailyReviews" in d) data.dailyReviews = cleanByDate(d.dailyReviews);
+      if ("diaryEntries" in d) data.diaryEntries = cleanByDate(d.diaryEntries);
+      if (d.calendarView === "week" || d.calendarView === "month") data.calendarView = d.calendarView;
+      if (d.calendarLayout === "columns" || d.calendarLayout === "rows") data.calendarLayout = d.calendarLayout;
+      return { exportedAt: typeof obj.exportedAt === "string" ? obj.exportedAt : "", data };
+    }
+
+    // 지금 저장된 데이터. 캘린더를 아직 안 열어 예전 할일(todos)만 있으면 캘린더와 같은 방식으로 옮겨 온다
+    function currentData() {
+      let todos = loadJSON("calendarTodos");
+      if (!Array.isArray(todos)) {
+        const old = loadJSON("todos");
+        todos = Array.isArray(old) ? old.filter(isPlainObject).map((t) => ({ id: t.id, text: t.text, done: t.done })) : [];
+      }
+      const read = (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } };
+      return {
+        calendarTodos: cleanTodos(todos),
+        calendarSeries: cleanSeries(loadJSON("calendarSeries")),
+        dailyReviews: cleanByDate(loadJSON("dailyReviews")),
+        diaryEntries: cleanByDate(loadJSON("diaryEntries")),
+        calendarView: read("calendarView"),
+        calendarLayout: read("calendarLayout"),
+      };
+    }
+
+    function describeData(data) {
+      const todos = data.calendarTodos || [];
+      return `할일 ${todos.length}개 · 반복 ${Object.keys(data.calendarSeries || {}).length}개 · ` +
+        `마무리 ${Object.keys(data.dailyReviews || {}).length}개 · 일기 ${Object.keys(data.diaryEntries || {}).length}편`;
+    }
+
+    // 여러 키를 한꺼번에 쓴다. 중간에 실패하면(저장공간 부족 등) 쓰기 전 상태로 되돌린다.
+    // values의 값이 undefined면 그 키를 지운다
+    function writeAll(values) {
+      const keys = Object.keys(values);
+      const before = {};
+      try {
+        for (const key of keys) before[key] = localStorage.getItem(key);
+      } catch (e) { return false; }
+      try {
+        for (const key of keys) {
+          const v = values[key];
+          if (v === undefined) localStorage.removeItem(key);
+          else localStorage.setItem(key, typeof v === "string" ? v : JSON.stringify(v));
+        }
+        return true;
+      } catch (e) {
+        for (const key of keys) {
+          try {
+            if (before[key] === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, before[key]);
+          } catch (e2) {}
+        }
+        return false;
+      }
+    }
+
+    // 합치기: 지금 기록은 두고 백업에만 있는 것을 더한다.
+    // 할일·반복은 같은 번호면 지금 것을 남기고, 마무리·일기는 같은 날짜면 updatedAt이 더 최근인 쪽을 남긴다
+    function mergeBackup(bk) {
+      const cur = currentData();
+      const ids = new Set(cur.calendarTodos.map((t) => String(t.id)));
+      const addTodos = (bk.calendarTodos || []).filter((t) => !ids.has(String(t.id)));
+      const todos = cur.calendarTodos.concat(addTodos);
+
+      const series = { ...cur.calendarSeries };
+      for (const [id, def] of Object.entries(bk.calendarSeries || {})) {
+        if (!(id in series)) series[id] = def;
+      }
+
+      const mergeDates = (mine, theirs) => {
+        const out = { ...mine };
+        let count = 0;
+        for (const [date, entry] of Object.entries(theirs || {})) {
+          if (!out[date] || (Number(entry.updatedAt) || 0) > (Number(out[date].updatedAt) || 0)) {
+            out[date] = entry;
+            count++;
+          }
+        }
+        return { out, count };
+      };
+      const reviews = mergeDates(cur.dailyReviews, bk.dailyReviews);
+      const diary = mergeDates(cur.diaryEntries, bk.diaryEntries);
+
+      const values = {
+        calendarTodos: todos,
+        calendarSeries: series,
+        dailyReviews: reviews.out,
+        diaryEntries: diary.out,
+      };
+      // 보기 설정은 지금 것이 없을 때만 백업 것을 쓴다
+      for (const key of BACKUP_TEXT_KEYS) {
+        if (cur[key] === null && bk[key]) values[key] = bk[key];
+      }
+      if (!writeAll(values)) return null;
+      return `할일 ${addTodos.length}개, 마무리 ${reviews.count}개, 일기 ${diary.count}편을 더하거나 최신으로 바꿨습니다.`;
+    }
+
+    // 덮어쓰기: 백업에 있는 그대로 바꾼다. 백업에 없는 키는 지운다 (예전 할일 todos 키는 건드리지 않는다)
+    function overwriteBackup(bk) {
+      const values = {};
+      for (const key of BACKUP_JSON_KEYS.concat(BACKUP_TEXT_KEYS)) values[key] = bk[key];
+      if (!values.calendarTodos) values.calendarTodos = [];
+      if (!writeAll(values)) return null;
+      return "백업 내용으로 바꿨습니다.";
+    }
+
+    // ----- 백업 창 화면 -----
+    const drawer = $("backupDrawer");
+    const fileInput = $("fileInput");
+    const importPanel = $("importPanel");
+    const backupMsg = $("backupMsg");
+    let pending = null; // 고른 백업 파일 { exportedAt, data }
+
+    function showMsg(text, kind) {
+      backupMsg.textContent = text;
+      backupMsg.className = "backup-msg" + (kind ? " " + kind : "");
+      backupMsg.hidden = !text;
+    }
+
+    function renderBackupState() {
+      const days = daysSinceBackup();
+      const due = isBackupDue();
+      const last = loadLastBackup();
+      $("openBackup").classList.toggle("due", due);
+      const el = $("lastBackup");
+      el.className = "last-backup" + (due ? " due" : "");
+      if (days === null) el.textContent = "아직 백업한 적이 없어요.";
+      else el.textContent = `마지막 백업: ${days === 0 ? "오늘" : days + "일 전"} (${toDateStr(new Date(last))})`;
+    }
+
+    function resetImport() {
+      pending = null;
+      importPanel.hidden = true;
+      fileInput.value = "";
+    }
+
+    $("openBackup").addEventListener("click", () => {
+      resetImport();
+      showMsg("");
+      renderBackupState();
+      drawer.showModal();
+    });
+    $("closeBackup").addEventListener("click", () => drawer.close());
+    // 창 바깥(흐린 부분)을 누르면 닫는다
+    drawer.addEventListener("click", (e) => { if (e.target === drawer) drawer.close(); });
+
+    $("exportBtn").addEventListener("click", async () => {
+      showMsg("");
+      if (await exportBackup()) {
+        showMsg("백업 파일을 만들었습니다. 파일이 저장됐는지 확인해 주세요.", "ok");
+      }
+      renderBackupState();
+    });
+
+    $("pickBtn").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      showMsg("");
+      try {
+        pending = parseBackup(await file.text());
+      } catch (e) {
+        resetImport();
+        showMsg(e.message || "백업 파일을 읽을 수 없습니다.", "error");
+        return;
+      }
+      $("importSummary").textContent =
+        `${pending.exportedAt ? pending.exportedAt + "에 만든 " : ""}백업\n` +
+        `백업: ${describeData(pending.data)}\n지금: ${describeData(currentData())}`;
+      importPanel.hidden = false;
+    });
+
+    function finishImport(result) {
+      resetImport();
+      if (result === null) {
+        showMsg("저장하지 못했습니다. 저장공간이 부족할 수 있어요. 지금 기록은 바뀌지 않았습니다.", "error");
+        return;
+      }
+      showMsg(result + "\n캘린더 · 하루 마무리 · 일기를 다른 탭에 열어 두었다면 닫고 다시 열어 주세요.", "ok");
+      render();
+    }
+
+    $("mergeBtn").addEventListener("click", () => {
+      if (!pending) return;
+      finishImport(mergeBackup(pending.data));
+    });
+
+    $("overwriteBtn").addEventListener("click", () => {
+      if (!pending) return;
+      const msg = "지금 기록을 모두 지우고 백업 내용으로 바꿉니다. 되돌릴 수 없습니다.\n\n" +
+        `지금: ${describeData(currentData())}\n백업: ${describeData(pending.data)}\n\n덮어쓸까요?`;
+      if (!confirm(msg)) return;
+      finishImport(overwriteBackup(pending.data));
+    });
+
+    $("cancelImport").addEventListener("click", () => { resetImport(); showMsg(""); });
+
+    function refresh() {
+      render();
+      renderBackupState();
+    }
+    refresh();
     // 다른 페이지에서 돌아오면(뒤로 가기 포함) 최신 상태로 다시 그린다
-    window.addEventListener("pageshow", render);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   </script>
 </body>
 </html>

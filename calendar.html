@@ -381,6 +381,7 @@
     .error { color: #dc2626; font-size: 0.9rem; margin: 0 0 12px; }
     .dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .dialog-buttons .spacer { flex: 1; }
+    .backup-ask-text { margin: 0 0 16px; line-height: 1.5; color: #374151; white-space: pre-line; }
 
     /* 공통 메뉴 (모든 페이지에 같은 모양으로 넣는다) */
     .topnav {
@@ -558,6 +559,16 @@
         <button type="submit">저장</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- 알람 보낼 때 마지막 백업이 오래됐으면 백업할지 묻는다 -->
+  <dialog id="backupAsk">
+    <h3>백업도 할까요?</h3>
+    <p class="backup-ask-text" id="backupAskText"></p>
+    <div class="dialog-buttons">
+      <button type="button" class="secondary" id="alarmOnly">알람만 보내기</button>
+      <button type="button" id="backupThenAlarm">백업하고 알람 보내기</button>
+    </div>
   </dialog>
 
   <script>
@@ -1454,11 +1465,123 @@
       if (!confirm(`알람 ${alarms.length}개를 단축어 "${ALARM_SHORTCUT}"로 보낼까요?\n\n${preview}`)) return;
 
       const payload = lines.join("\n");
+      // 마지막 백업이 오래됐으면 단축어로 넘어가기 전에 백업할지 묻는다
+      if (isBackupDue()) {
+        pendingAlarmPayload = payload;
+        const days = daysSinceBackup();
+        backupAskText.textContent = (days === null ? "아직 백업한 적이 없어요." : `마지막 백업이 ${days}일 전이에요.`) +
+          "\n백업 파일을 저장한 뒤 알람을 보낼 수 있어요.";
+        backupAsk.showModal();
+        return;
+      }
+      sendToShortcut(payload);
+    });
+
+    function sendToShortcut(payload) {
       // 단축어가 열리지 않을 때를 대비해 클립보드에도 복사해 둔다
       try { navigator.clipboard?.writeText(payload).catch(() => {}); } catch (e) {}
       location.href = "shortcuts://run-shortcut?name=" + encodeURIComponent(ALARM_SHORTCUT) +
         "&input=text&text=" + encodeURIComponent(payload);
+    }
+
+    // ---------- 백업 (index.html의 내보내기와 같은 형식) ----------
+    // 내보내기만 한다. 불러오기는 메인의 백업 창에서 한다.
+    const BACKUP_JSON_KEYS = ["calendarTodos", "calendarSeries", "dailyReviews", "diaryEntries"];
+    const BACKUP_TEXT_KEYS = ["calendarView", "calendarLayout"];
+    const BACKUP_DUE_DAYS = 7;
+    const backupAsk = $("backupAsk");
+    const backupAskText = $("backupAskText");
+    let pendingAlarmPayload = null;
+
+    function loadLastBackup() {
+      try {
+        const v = Number(localStorage.getItem("lastBackupAt"));
+        return Number.isFinite(v) && v > 0 ? v : null;
+      } catch (e) { return null; }
+    }
+
+    // 마지막 백업이 며칠 전인지 (현지 날짜 기준). 한 번도 안 했으면 null
+    function daysSinceBackup() {
+      const last = loadLastBackup();
+      if (last === null) return null;
+      const today = parseDate(toDateStr(new Date()));
+      const day = parseDate(toDateStr(new Date(last)));
+      return Math.round((today - day) / 86400000);
+    }
+
+    function isBackupDue() {
+      const days = daysSinceBackup();
+      return days === null || days >= BACKUP_DUE_DAYS;
+    }
+
+    function buildBackup(now) {
+      const data = {};
+      for (const key of BACKUP_JSON_KEYS) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) data[key] = JSON.parse(raw);
+        } catch (e) {}
+      }
+      for (const key of BACKUP_TEXT_KEYS) {
+        try {
+          const raw = localStorage.getItem(key);
+          if (raw !== null) data[key] = raw;
+        } catch (e) {}
+      }
+      const hm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      return { app: "C.T", version: 1, exportedAt: `${toDateStr(now)} ${hm}`, data };
+    }
+
+    function downloadFile(file) {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = file.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    // 백업 파일을 만든다. 휴대폰은 공유 창, 그 밖에는 내려받기. 사용자가 공유를 취소하면 false
+    async function exportBackup() {
+      save(); // 지금 화면의 할일을 먼저 저장해 둔다
+      const now = new Date();
+      const json = JSON.stringify(buildBackup(now), null, 1);
+      const name = `CT-백업-${toDateStr(now)}.json`;
+      const file = new File([json], name, { type: "application/json" });
+      try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
+
+      const touch = window.matchMedia("(pointer: coarse)").matches;
+      let shared = false;
+      if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: name });
+          shared = true;
+        } catch (e) {
+          if (e && e.name === "AbortError") return false;
+        }
+      }
+      if (!shared) downloadFile(file);
+      try { localStorage.setItem("lastBackupAt", String(Date.now())); } catch (e) {}
+      return true;
+    }
+
+    $("alarmOnly").addEventListener("click", () => {
+      backupAsk.close();
+      if (pendingAlarmPayload) sendToShortcut(pendingAlarmPayload);
+      pendingAlarmPayload = null;
     });
+    $("backupThenAlarm").addEventListener("click", async () => {
+      const payload = pendingAlarmPayload;
+      pendingAlarmPayload = null;
+      backupAsk.close();
+      // 공유 창을 닫아(취소해)도 알람은 보낸다
+      await exportBackup();
+      if (payload) sendToShortcut(payload);
+    });
+    // 창을 그냥 닫으면(Esc 등) 아무것도 보내지 않는다
+    backupAsk.addEventListener("close", () => { pendingAlarmPayload = null; });
 
     render();
   </script>
