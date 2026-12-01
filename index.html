@@ -47,7 +47,8 @@
     .today-small { margin: 0; color: #6b7280; }
     h1 { margin: 4px 0 0; font-size: 1.8rem; }
 
-    .cards { display: grid; gap: 12px; }
+    /* minmax(0, 1fr): 미리보기 글이 길어도 카드가 화면 폭을 넘지 않게 한다 */
+    .cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
     .card {
       display: block;
       background: #fff;

@@ -223,3 +223,12 @@
 - 사용자가 입력한 글은 `textContent`로 넣는다. `innerHTML`에 사용자 입력을 넣지 않는다.
 - 외부 서비스로 데이터를 보내는 코드를 넣지 않는다.
 - 기능을 바꾸면 이 `AGENTS.md`의 요구사항과 데이터 구조도 함께 고친다.
+
+## 개선 목록과 테스트
+
+- 남은 개선 사항은 `BACKLOG.md`에 적는다. 항목을 끝내면 상태를 바꾸고 "끝낸 항목"으로 옮긴다. 새로 찾은 문제도 여기에 더한다.
+- 회귀 테스트는 `node tests/run.mjs`로 돌린다. 임시 서버와 임시 브라우저 프로필을 쓰므로 실제 기록에 영향이 없다. 화면 사진은 `tests/output/`(git 제외)에 남는다.
+- 기능을 더하거나 버그를 고치면 `tests/run.mjs`의 `tests` 목록에 테스트를 더한다.
+- 테스트 담당은 `.claude/agents/tester.md`(tester 에이전트)다. 앱 코드는 고치지 않고 테스트 실행·추가·보고만 한다.
+- 마지막 테스트 이후 앱 파일(`*.html`)을 바꾼 커밋이 3개 이상 쌓이면 `.claude/hooks/test-reminder.sh`(UserPromptSubmit hook)가 알리고, 그때 tester 에이전트를 실행한다.
+  모두 통과하면 tester가 `.claude/tester-last-commit`에 그 커밋을 기록한다.

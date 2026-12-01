@@ -1,0 +1,354 @@
+// C.T 회귀 테스트
+// 실행: node tests/run.mjs            (모든 테스트)
+//       node tests/run.mjs 백업        (이름에 "백업"이 들어간 테스트만)
+//
+// 외부 라이브러리 없이 Node(22 이상)와 헤드리스 Chromium만 쓴다.
+// - Chromium 위치: 환경변수 CHROME_PATH, 없으면 ~/.cache/ms-playwright 안에서 찾는다.
+// - 앱 파일은 이 스크립트가 띄우는 임시 로컬 서버(127.0.0.1)로 연다.
+// - 브라우저 프로필은 임시 폴더라서 실제로 쓰는 기록(localStorage)과 섞이지 않는다.
+// - 화면 사진은 tests/output/ 에 저장한다 (git에 올리지 않음).
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const OUT = path.join(ROOT, "tests", "output");
+const PHONE = { width: 390, height: 844 };
+const PAGES = ["index.html", "calendar.html", "review.html", "diary.html"];
+
+// ---------- 준비: Chromium 찾기 ----------
+function findChrome() {
+  if (process.env.CHROME_PATH && fs.existsSync(process.env.CHROME_PATH)) return process.env.CHROME_PATH;
+  const base = path.join(os.homedir(), ".cache", "ms-playwright");
+  if (!fs.existsSync(base)) return null;
+  const candidates = [];
+  for (const dir of fs.readdirSync(base)) {
+    const full = path.join(base, dir);
+    if (!fs.statSync(full).isDirectory()) continue;
+    for (const sub of fs.readdirSync(full)) {
+      for (const exe of ["chrome-headless-shell", "chrome"]) {
+        const p = path.join(full, sub, exe);
+        if (fs.existsSync(p)) candidates.push(p);
+      }
+    }
+  }
+  return candidates.sort().pop() || null;
+}
+
+// ---------- 준비: 정적 파일 서버 ----------
+function startServer() {
+  const types = { ".html": "text/html; charset=utf-8", ".png": "image/png", ".json": "application/json", ".js": "text/javascript" };
+  const server = http.createServer((req, res) => {
+    const url = decodeURIComponent(req.url.split("?")[0]);
+    const file = path.join(ROOT, url === "/" ? "index.html" : url);
+    if (!file.startsWith(ROOT) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      res.writeHead(404); res.end(); return;
+    }
+    res.writeHead(200, { "content-type": types[path.extname(file)] || "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
+}
+
+// ---------- 준비: 브라우저와 DevTools 연결 ----------
+async function startBrowser(chrome) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ct-test-"));
+  const proc = spawn(chrome, [
+    "--headless", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`, "about:blank",
+  ], { stdio: "ignore" });
+  const portFile = path.join(profile, "DevToolsActivePort");
+  for (let i = 0; i < 100 && !fs.existsSync(portFile); i++) await sleep(100);
+  if (!fs.existsSync(portFile)) throw new Error("브라우저가 켜지지 않았습니다.");
+  const port = fs.readFileSync(portFile, "utf8").split("\n")[0];
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+  const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+
+  let seq = 0;
+  const waiting = new Map();
+  const listeners = [];
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
+    else if (msg.method) listeners.forEach((fn) => fn(msg));
+  };
+  const send = (method, params = {}) => new Promise((resolve) => {
+    const id = ++seq;
+    waiting.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const close = () => {
+    try { ws.close(); } catch (e) {}
+    proc.kill();
+    setTimeout(() => fs.rmSync(profile, { recursive: true, force: true }), 500);
+  };
+  return { send, on: (fn) => listeners.push(fn), close };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- 테스트에서 쓰는 도구 ----------
+function makeTools(browser, base) {
+  const errors = [];
+  browser.on((msg) => {
+    if (msg.method === "Runtime.exceptionThrown") {
+      const d = msg.params.exceptionDetails;
+      errors.push((d.exception && d.exception.description) || d.text);
+    }
+    // alert/confirm 창은 기본으로 "확인"을 누른다. 테스트에서 window.confirm을 바꿔 다르게 할 수 있다
+    if (msg.method === "Page.javascriptDialogOpening") {
+      browser.send("Page.handleJavaScriptDialog", { accept: true });
+    }
+  });
+
+  const ev = async (expr) => {
+    const r = await browser.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.result.exceptionDetails) {
+      const d = r.result.exceptionDetails;
+      throw new Error("페이지 안 코드 오류: " + ((d.exception && d.exception.description) || d.text));
+    }
+    return r.result.result.value;
+  };
+  const go = async (page) => {
+    await browser.send("Page.navigate", { url: base + page });
+    for (let i = 0; i < 50; i++) {
+      await sleep(100);
+      try { if (await ev("document.readyState") === "complete") break; } catch (e) {}
+    }
+    await sleep(150);
+  };
+  const shot = async (name) => {
+    fs.mkdirSync(OUT, { recursive: true });
+    const r = await browser.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+    const file = path.join(OUT, name + ".png");
+    fs.writeFileSync(file, Buffer.from(r.result.data, "base64"));
+    return file;
+  };
+  const resize = (w, h) => browser.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 700 });
+  const reset = async () => { await go("index.html"); await ev("localStorage.clear(); 1"); errors.length = 0; };
+  const setData = (obj) => ev(`(() => { const o = ${JSON.stringify(obj)};
+    for (const [k, v] of Object.entries(o)) localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v)); return 1; })()`);
+  const getData = (key) => ev(`(() => { const v = localStorage.getItem(${JSON.stringify(key)}); try { return JSON.parse(v); } catch (e) { return v; } })()`);
+  return { ev, go, shot, resize, reset, setData, getData, errors };
+}
+
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function eq(actual, expected, msg) {
+  const a = JSON.stringify(actual), e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${msg}\n      기대: ${e}\n      실제: ${a}`);
+}
+
+// 현지 시간 날짜 문자열
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todo = (o) => ({ id: 1, text: "할일", date: null, startTime: null, endTime: null, done: false,
+  seriesId: null, seriesDate: null, canceled: false, alarmBefore: null, ...o });
+
+// ---------- 테스트 목록 ----------
+// 새 기능을 만들거나 버그를 고치면 여기에 테스트를 더한다.
+const tests = [
+  ["공통: 네 페이지가 오류 없이 열리고 메뉴가 같다", async (t) => {
+    await t.reset();
+    for (const page of PAGES) {
+      await t.go(page);
+      const nav = await t.ev(`[...document.querySelectorAll("nav.topnav a")].map(a => a.textContent.trim()).join("|")`);
+      eq(nav, "홈|캘린더|하루 마무리|일기", `${page} 메뉴`);
+      const current = await t.ev(`document.querySelector('nav.topnav a[aria-current="page"]')?.getAttribute("href")`);
+      eq(current, page, `${page} 현재 페이지 표시`);
+    }
+    eq(t.errors, [], "자바스크립트 오류");
+  }],
+
+  ["공통: 휴대폰 폭에서 가로 스크롤이 없다", async (t) => {
+    await t.reset();
+    await t.setData({ calendarTodos: [todo({ id: 1, text: "아주 긴 할일 제목이 들어가도 화면 밖으로 나가지 않아야 합니다 ".repeat(3), date: ymd(new Date()), startTime: "09:00" })] });
+    for (const page of PAGES) {
+      await t.go(page);
+      const over = await t.ev("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+      assert(over <= 1, `${page}: 가로로 ${over}px 넘칩니다`);
+      await t.shot("phone-" + page.replace(".html", ""));
+    }
+    await t.go("calendar.html");
+    await t.ev(`document.getElementById("viewMonth").click(); 1`);
+    const over = await t.ev("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+    assert(over <= 1, `월간 보기: 가로로 ${over}px 넘칩니다`);
+    await t.shot("phone-calendar-month");
+    await t.ev(`document.getElementById("viewWeek").click(); 1`);
+  }],
+
+  ["캘린더: 예전 todos 데이터를 일정 미정으로 옮기고 원래 키는 남긴다", async (t) => {
+    await t.reset();
+    await t.setData({ todos: [{ id: 7, text: "옛 할일", done: true }] });
+    await t.go("calendar.html");
+    const list = await t.getData("calendarTodos");
+    eq(list.map((x) => [x.id, x.text, x.date, x.done, x.seriesId, x.canceled, x.alarmBefore]),
+      [[7, "옛 할일", null, true, null, false, null]], "옮긴 할일");
+    assert(await t.getData("todos"), "예전 todos 키가 지워졌습니다");
+  }],
+
+  ["캘린더: 할일 추가 창으로 저장하고, 끝이 시작보다 빠르면 막는다", async (t) => {
+    await t.reset();
+    await t.go("calendar.html");
+    await t.ev(`document.querySelector(".column .add").click(); 1`);
+    eq(await t.ev(`document.getElementById("dialog").open`), true, "추가 창이 열려야 함");
+    await t.ev(`(() => { const $ = (i) => document.getElementById(i);
+      $("fText").value = "시험 할일";
+      $("fStartTbd").checked = false; $("fStartTbd").dispatchEvent(new Event("change"));
+      $("fEndTbd").checked = false; $("fEndTbd").dispatchEvent(new Event("change"));
+      $("fStart").value = "10:00"; $("fEnd").value = "09:00";
+      $("form").requestSubmit(); return 1; })()`);
+    eq(await t.ev(`document.getElementById("error").hidden`), false, "끝 < 시작이면 안내가 보여야 함");
+    eq((await t.getData("calendarTodos")) || [], [], "잘못된 시간은 저장되면 안 됨");
+    await t.ev(`document.getElementById("fEnd").value = "11:00"; document.getElementById("form").requestSubmit(); 1`);
+    const list = await t.getData("calendarTodos");
+    eq(list.map((x) => [x.text, x.startTime, x.endTime]), [["시험 할일", "10:00", "11:00"]], "저장된 할일");
+    eq(t.errors, [], "자바스크립트 오류");
+  }],
+
+  ["캘린더: 반복 날짜 계산 (격주, 기준 주 anchor)", async (t) => {
+    await t.reset();
+    await t.go("calendar.html");
+    eq(await t.ev(`repeatDates("2026-12-07", "2026-12-31", [0], 2)`), ["2026-12-07", "2026-12-21"], "격주 월요일");
+    eq(await t.ev(`repeatDates("2026-11-23", "2026-12-31", [0], 2, "2026-12-07")`),
+      ["2026-11-23", "2026-12-07", "2026-12-21"], "시작일을 앞당겨도 격주 순서 유지");
+    eq(await t.ev(`repeatDates("2026-11-30", "2026-12-13", [0, 2], 1)`),
+      ["2026-11-30", "2026-12-02", "2026-12-07", "2026-12-09"], "매주 월·수");
+    eq(await t.ev(`repeatDates("2026-01-01", "2029-12-31", [0], 1)`), null, "3년 넘으면 null");
+  }],
+
+  ["백업: 파일 만들기 형식", async (t) => {
+    await t.reset();
+    await t.setData({ calendarTodos: [todo({ id: 1 })], dailyReviews: { "2026-11-30": { highlight: "a", updatedAt: 1 } }, calendarView: "month" });
+    await t.go("index.html");
+    const bk = await t.ev(`buildBackup(new Date())`);
+    eq([bk.app, bk.version, Object.keys(bk.data).sort()], ["C.T", 1, ["calendarTodos", "calendarView", "dailyReviews"]], "백업 내용");
+    eq(bk.data.calendarView, "month", "보기 설정은 글자 그대로");
+  }],
+
+  ["백업: 합치기 (할일은 없는 것만, 마무리·일기는 최신 쪽)", async (t) => {
+    await t.reset();
+    await t.setData({
+      calendarTodos: [todo({ id: 1, text: "지금" }), todo({ id: 3, text: "c" })],
+      dailyReviews: { "2026-11-30": { highlight: "지금 최신", updatedAt: 200 } },
+      diaryEntries: { "2026-11-30": { title: "지금 옛것", body: "", updatedAt: 100 }, "2026-11-29": { title: "지금만", body: "", updatedAt: 1 } },
+      calendarView: "month",
+    });
+    await t.go("index.html");
+    const file = { app: "C.T", version: 1, exportedAt: "2026-11-30 21:00", data: {
+      calendarTodos: [{ id: 1, text: "백업" }, { id: 4, text: "d" }, { bad: true }],
+      dailyReviews: { "2026-11-30": { highlight: "백업 옛것", updatedAt: 150 }, "2026-11-28": { highlight: "백업만", updatedAt: 5 }, "잘못된키": {} },
+      diaryEntries: { "2026-11-30": { title: "백업 최신", body: "", updatedAt: 300 } },
+      calendarView: "week",
+    } };
+    await t.ev(`mergeBackup(parseBackup(${JSON.stringify(JSON.stringify(file))}).data)`);
+    eq((await t.getData("calendarTodos")).map((x) => `${x.id}:${x.text}`), ["1:지금", "3:c", "4:d"], "할일");
+    eq(Object.keys(await t.getData("dailyReviews")).sort(), ["2026-11-28", "2026-11-30"], "마무리 날짜");
+    eq((await t.getData("dailyReviews"))["2026-11-30"].highlight, "지금 최신", "마무리는 최신 쪽");
+    eq((await t.getData("diaryEntries"))["2026-11-30"].title, "백업 최신", "일기는 최신 쪽");
+    eq((await t.getData("diaryEntries"))["2026-11-29"].title, "지금만", "지금만 있는 일기 유지");
+    eq(await t.getData("calendarView"), "month", "보기 설정은 지금 것 유지");
+  }],
+
+  ["백업: 덮어쓰기와 잘못된 파일 거르기", async (t) => {
+    await t.reset();
+    await t.setData({ calendarTodos: [todo({ id: 1 }), todo({ id: 2 })], diaryEntries: { "2026-11-30": { title: "x", updatedAt: 1 } }, todos: [{ id: 9, text: "옛" }] });
+    await t.go("index.html");
+    const file = { app: "C.T", version: 1, data: { calendarTodos: [{ id: 5, text: "백업" }] } };
+    await t.ev(`overwriteBackup(parseBackup(${JSON.stringify(JSON.stringify(file))}).data)`);
+    eq((await t.getData("calendarTodos")).map((x) => x.id), [5], "할일이 백업 내용으로");
+    eq(await t.getData("diaryEntries"), null, "백업에 없는 일기는 지워짐");
+    assert(await t.getData("todos"), "예전 todos 키는 건드리지 않아야 함");
+    for (const [text, expect] of [["{", "읽을 수 없습니다"], [`{"app":"X","data":{}}`, "C.T 백업 파일이 아닙니다"], [`{"app":"C.T","version":2,"data":{}}`, "더 새 버전"]]) {
+      const msg = await t.ev(`(() => { try { parseBackup(${JSON.stringify(text)}); return "통과됨"; } catch (e) { return e.message; } })()`);
+      assert(msg.includes(expect), `잘못된 파일 ${text}: "${msg}"`);
+    }
+  }],
+
+  ["백업: 예전 todos만 있을 때 합치면 옛 할일도 함께 옮긴다", async (t) => {
+    await t.reset();
+    await t.setData({ todos: [{ id: 9, text: "옛 할일", done: false }] });
+    await t.go("index.html");
+    await t.ev(`mergeBackup({ calendarTodos: [] })`);
+    eq((await t.getData("calendarTodos")).map((x) => [x.id, x.date]), [[9, null]], "옛 할일");
+  }],
+
+  ["백업: 메인 백업 창과 빨간 점", async (t) => {
+    await t.reset();
+    await t.go("index.html");
+    eq(await t.ev(`document.getElementById("openBackup").classList.contains("due")`), true, "백업한 적 없으면 빨간 점");
+    await t.ev(`document.getElementById("openBackup").click(); 1`);
+    eq(await t.ev(`document.getElementById("backupDrawer").open`), true, "백업 창 열림");
+    await t.shot("backup-drawer");
+    await t.setData({ lastBackupAt: String(Date.now()) });
+    await t.go("index.html");
+    eq(await t.ev(`document.getElementById("openBackup").classList.contains("due")`), false, "오늘 백업했으면 점 없음");
+    eq(t.errors, [], "자바스크립트 오류");
+  }],
+
+  ["알람: 백업이 오래됐을 때만 알람 보내기 전에 묻는다", async (t) => {
+    await t.reset();
+    const at = new Date(Date.now() + 3 * 3600000);
+    await t.setData({ calendarTodos: [todo({ id: 5, text: "회의", date: ymd(at), startTime: `${pad(at.getHours())}:${pad(at.getMinutes())}`, alarmBefore: 60 })] });
+    await t.go("calendar.html");
+    await t.ev(`window.confirm = () => true; document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`document.getElementById("backupAsk").open`), true, "백업한 적 없으면 물어봄");
+    await t.shot("alarm-backup-ask");
+    await t.setData({ lastBackupAt: String(Date.now() - 3 * 86400000) });
+    await t.go("calendar.html");
+    await t.ev(`window.confirm = () => true; document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`document.getElementById("backupAsk").open`), false, "3일 전에 백업했으면 묻지 않음");
+  }],
+
+  ["하루 마무리·일기: 자동 저장", async (t) => {
+    await t.reset();
+    const today = ymd(new Date());
+    await t.go("review.html");
+    await t.ev(`const h = document.getElementById("highlight"); h.value = "발표 끝냄"; h.dispatchEvent(new Event("input")); 1`);
+    await sleep(1200);
+    eq((await t.getData("dailyReviews"))?.[today]?.highlight, "발표 끝냄", "마무리 자동 저장");
+    await t.go("diary.html");
+    await t.ev(`const b = document.getElementById("body"); b.value = "오늘 일기"; b.dispatchEvent(new Event("input")); 1`);
+    await sleep(1200);
+    eq((await t.getData("diaryEntries"))?.[today]?.body, "오늘 일기", "일기 자동 저장");
+    await t.go("index.html");
+    eq(await t.ev(`document.getElementById("diaryStatus").textContent`), "오늘 작성함", "메인에 일기 작성 표시");
+    eq(t.errors, [], "자바스크립트 오류");
+  }],
+];
+
+// ---------- 실행 ----------
+const filter = process.argv[2] || "";
+const chrome = findChrome();
+if (!chrome) {
+  console.error("Chromium을 찾지 못했습니다. CHROME_PATH 환경변수로 실행 파일 위치를 알려 주세요.");
+  process.exit(2);
+}
+const server = await startServer();
+const base = `http://127.0.0.1:${server.address().port}/`;
+const browser = await startBrowser(chrome);
+await browser.send("Page.enable");
+await browser.send("Runtime.enable");
+const tools = makeTools(browser, base);
+await tools.resize(PHONE.width, PHONE.height);
+
+let passed = 0, failed = 0;
+for (const [name, fn] of tests) {
+  if (filter && !name.includes(filter)) continue;
+  try {
+    await fn(tools);
+    console.log(`  ✓ ${name}`);
+    passed++;
+  } catch (e) {
+    console.log(`  ✗ ${name}\n      ${e.message}`);
+    failed++;
+  }
+}
+console.log(`\n통과 ${passed}개, 실패 ${failed}개` + (fs.existsSync(OUT) ? ` · 화면 사진: ${path.relative(ROOT, OUT)}/` : ""));
+browser.close();
+server.close();
+process.exit(failed ? 1 : 0);
