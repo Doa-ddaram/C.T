@@ -882,8 +882,13 @@
       item.className = "month-item";
       if (todo.done) item.classList.add("done");
       if (todo.canceled) item.classList.add("canceled");
+      // 시간: 시작·끝 모두 있으면 "09:00~10:30", 시작만 있으면 "09:00", 끝만 있으면 "~18:00"
+      let time = "";
+      if (todo.startTime && todo.endTime) time = `${todo.startTime}~${todo.endTime}`;
+      else if (todo.startTime) time = todo.startTime;
+      else if (todo.endTime) time = `~${todo.endTime}`;
       item.textContent = (todo.seriesId !== null ? "🔁" : "") +
-        (todo.startTime ? `${todo.startTime} ${todo.text}` : todo.text);
+        (time ? `${time} ${todo.text}` : todo.text);
       item.title = `${todo.startTime || "미정"} ~ ${todo.endTime || "미정"}  ${todo.text}` +
         (todo.alarmBefore !== null ? `\n⏰ 알람: ${alarmLabel(todo.alarmBefore)}` : "") + "\n눌러서 수정";
       item.addEventListener("click", () => openDialog(todo));
