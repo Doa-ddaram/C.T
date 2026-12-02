@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- C.T 앱 아이콘 원본 (일반: 둥근 사각형). PNG는 이 그림을 그대로 뽑은 것이다 -->
+  <rect width="512" height="512" rx="112" fill="#2563eb"/>
+  <rect x="96" y="120" width="320" height="34" rx="17" fill="#fff" opacity="0.35"/>
+  <text x="256" y="346" font-family="Ubuntu, 'DejaVu Sans', Arial, sans-serif" font-size="176" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-4">C.T</text>
+</svg>

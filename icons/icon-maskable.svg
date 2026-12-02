@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- C.T 앱 아이콘 원본 (maskable: 안드로이드가 원·둥근 사각형 등으로 잘라 쓰므로 배경을 꽉 채우고 글자는 가운데 안전 영역 안에 둔다) -->
+  <rect width="512" height="512" fill="#2563eb"/>
+  <rect x="146" y="168" width="220" height="26" rx="13" fill="#fff" opacity="0.35"/>
+  <text x="256" y="320" font-family="Ubuntu, 'DejaVu Sans', Arial, sans-serif" font-size="124" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-3">C.T</text>
+</svg>

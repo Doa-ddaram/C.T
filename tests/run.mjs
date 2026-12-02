@@ -41,7 +41,8 @@ function findChrome() {
 
 // ---------- 준비: 정적 파일 서버 ----------
 function startServer() {
-  const types = { ".html": "text/html; charset=utf-8", ".png": "image/png", ".json": "application/json", ".js": "text/javascript" };
+  const types = { ".html": "text/html; charset=utf-8", ".png": "image/png", ".json": "application/json", ".js": "text/javascript",
+    ".webmanifest": "application/manifest+json", ".svg": "image/svg+xml" };
   const server = http.createServer((req, res) => {
     const url = decodeURIComponent(req.url.split("?")[0]);
     const file = path.join(ROOT, url === "/" ? "index.html" : url);
@@ -93,7 +94,7 @@ async function startBrowser(chrome) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- 테스트에서 쓰는 도구 ----------
-function makeTools(browser, base) {
+function makeTools(browser, base, server) {
   const errors = [];
   browser.on((msg) => {
     if (msg.method === "Runtime.exceptionThrown") {
@@ -134,7 +135,11 @@ function makeTools(browser, base) {
   const setData = (obj) => ev(`(() => { const o = ${JSON.stringify(obj)};
     for (const [k, v] of Object.entries(o)) localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v)); return 1; })()`);
   const getData = (key) => ev(`(() => { const v = localStorage.getItem(${JSON.stringify(key)}); try { return JSON.parse(v); } catch (e) { return v; } })()`);
-  return { ev, go, shot, resize, reset, setData, getData, errors };
+  // 테스트 서버를 잠시 꺼서 인터넷이 끊긴 상황을 만든다
+  const port = server.address().port;
+  const serverOff = () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); });
+  const serverOn = () => new Promise((r) => server.listen(port, "127.0.0.1", r));
+  return { ev, go, shot, resize, reset, setData, getData, errors, send: browser.send, serverOff, serverOn };
 }
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
@@ -330,6 +335,55 @@ const tests = [
     eq(await t.ev(`document.getElementById("diaryStatus").textContent`), "오늘 작성함", "메인에 일기 작성 표시");
     eq(t.errors, [], "자바스크립트 오류");
   }],
+
+  ["앱 설치: manifest와 아이콘이 설치 조건에 맞다", async (t) => {
+    await t.reset();
+    const m = await t.ev(`fetch("manifest.webmanifest").then(r => r.json())`);
+    eq([m.name, m.short_name, m.start_url, m.scope, m.display], ["C.T — 나의 하루", "C.T", "./index.html", "./", "standalone"], "manifest 기본값");
+    for (const size of ["192x192", "512x512"]) {
+      assert(m.icons.some((i) => i.sizes === size && (i.purpose || "any").includes("any")), `${size} 일반 아이콘이 없습니다`);
+    }
+    assert(m.icons.some((i) => (i.purpose || "").includes("maskable")), "maskable 아이콘이 없습니다");
+    const files = m.icons.map((i) => i.src).concat(["icons/apple-touch-icon.png", "icons/favicon-32.png"]);
+    for (const src of files) {
+      const size = await t.ev(`new Promise((ok) => { const img = new Image(); img.onload = () => ok(img.naturalWidth + "x" + img.naturalHeight); img.onerror = () => ok("열리지 않음"); img.src = ${JSON.stringify(src)}; })`);
+      const want = (m.icons.find((i) => i.src === src) || {}).sizes;
+      if (want) eq(size, want, `${src} 크기`);
+      else assert(size !== "열리지 않음", `${src}가 열리지 않습니다`);
+    }
+    for (const page of PAGES) {
+      await t.go(page);
+      eq(await t.ev(`[document.querySelector('link[rel="manifest"]')?.getAttribute("href"), document.querySelector('meta[name="theme-color"]')?.content]`),
+        ["manifest.webmanifest", "#2563eb"], `${page}의 앱 설치 연결`);
+    }
+  }],
+
+  ["앱 설치: 서비스 워커가 등록되고 인터넷이 끊겨도 네 페이지가 열린다", async (t) => {
+    await t.reset();
+    await t.setData({ calendarTodos: [todo({ id: 1, text: "오프라인 할일", date: ymd(new Date()) })] });
+    await t.go("index.html");
+    const ready = await t.ev(`navigator.serviceWorker.ready.then(r => !!r.active)`);
+    eq(ready, true, "서비스 워커 활성화");
+    await t.go("index.html"); // 서비스 워커가 페이지를 맡게 한 번 더 연다
+    eq(await t.ev(`!!navigator.serviceWorker.controller`), true, "서비스 워커가 페이지를 맡음");
+    // 브라우저의 오프라인 흉내는 서비스 워커의 네트워크까지 끊지 못해서, 테스트 서버를 실제로 잠시 끈다
+    await t.serverOff();
+    try {
+      // 정말 끊겼는지 확인: 저장해 두지 않은 파일은 받을 수 없어야 한다
+      const readme = await t.ev(`fetch("README.md?x=" + Date.now()).then(r => "받음 " + r.status, () => "실패")`);
+      eq(readme, "실패", "서버를 끄면 저장하지 않은 파일은 받을 수 없어야 함");
+      for (const page of PAGES.concat(["review.html?date=2026-11-30"])) {
+        await t.go(page);
+        const nav = await t.ev(`document.querySelectorAll("nav.topnav a").length`);
+        eq(nav, 4, `오프라인에서 ${page}`);
+      }
+      await t.go("index.html");
+      eq(await t.ev(`document.getElementById("calPreview").textContent`), "다음: 오프라인 할일", "오프라인에서도 기록이 보임");
+    } finally {
+      await t.serverOn();
+    }
+    eq(t.errors, [], "자바스크립트 오류");
+  }],
 ];
 
 // ---------- 실행 ----------
@@ -344,7 +398,7 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 const browser = await startBrowser(chrome);
 await browser.send("Page.enable");
 await browser.send("Runtime.enable");
-const tools = makeTools(browser, base);
+const tools = makeTools(browser, base, server);
 await tools.resize(PHONE.width, PHONE.height);
 
 let passed = 0, failed = 0;
