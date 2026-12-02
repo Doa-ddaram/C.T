@@ -290,18 +290,29 @@ const tests = [
     eq(t.errors, [], "자바스크립트 오류");
   }],
 
-  ["알람: 백업이 오래됐을 때만 알람 보내기 전에 묻는다", async (t) => {
+  ["알람: 확인 창 하나에서 보내고, 백업이 오래됐을 때만 백업하고 보내기를 보여준다", async (t) => {
     await t.reset();
     const at = new Date(Date.now() + 3 * 3600000);
     await t.setData({ calendarTodos: [todo({ id: 5, text: "회의", date: ymd(at), startTime: `${pad(at.getHours())}:${pad(at.getMinutes())}`, alarmBefore: 60 })] });
     await t.go("calendar.html");
-    await t.ev(`window.confirm = () => true; document.getElementById("sendAlarms").click(); 1`);
-    eq(await t.ev(`document.getElementById("backupAsk").open`), true, "백업한 적 없으면 물어봄");
-    await t.shot("alarm-backup-ask");
+    // 브라우저 기본 확인 창(confirm)을 쓰면 안 된다
+    await t.ev(`window.__confirmCalls = 0; window.confirm = () => { window.__confirmCalls++; return true; }; document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`window.__confirmCalls`), 0, "기본 확인 창을 쓰지 않음");
+    eq(await t.ev(`document.getElementById("alarmSend").open`), true, "알람 확인 창이 열림");
+    eq(await t.ev(`document.getElementById("alarmList").textContent.includes("회의")`), true, "보낼 알람 목록이 보임");
+    eq(await t.ev(`[document.getElementById("alarmBackupNote").hidden, document.getElementById("backupThenAlarm").hidden, document.getElementById("alarmOnly").textContent]`),
+      [false, false, "알람만 보내기"], "백업한 적 없으면 같은 창에 백업 안내와 백업하고 보내기");
+    await t.shot("alarm-send-backup-due");
+    await t.ev(`document.getElementById("alarmCancel").click(); 1`);
+    eq(await t.ev(`document.getElementById("alarmSend").open`), false, "취소하면 창이 닫힘");
+
     await t.setData({ lastBackupAt: String(Date.now() - 3 * 86400000) });
     await t.go("calendar.html");
-    await t.ev(`window.confirm = () => true; document.getElementById("sendAlarms").click(); 1`);
-    eq(await t.ev(`document.getElementById("backupAsk").open`), false, "3일 전에 백업했으면 묻지 않음");
+    await t.ev(`document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`[document.getElementById("alarmSend").open, document.getElementById("alarmBackupNote").hidden, document.getElementById("backupThenAlarm").hidden, document.getElementById("alarmOnly").textContent]`),
+      [true, true, true, "보내기"], "3일 전에 백업했으면 보내기만");
+    await t.shot("alarm-send");
+    eq(t.errors, [], "자바스크립트 오류");
   }],
 
   ["하루 마무리·일기: 자동 저장", async (t) => {

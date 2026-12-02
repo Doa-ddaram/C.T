@@ -381,7 +381,24 @@
     .error { color: #dc2626; font-size: 0.9rem; margin: 0 0 12px; }
     .dialog-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .dialog-buttons .spacer { flex: 1; }
-    .backup-ask-text { margin: 0 0 16px; line-height: 1.5; color: #374151; white-space: pre-line; }
+    .alarm-list {
+      margin: 0 0 14px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #f9fafb;
+      line-height: 1.6;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .backup-note {
+      margin: 0 0 16px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: #fef2f2;
+      color: #b91c1c;
+      font-size: 0.9rem;
+      line-height: 1.5;
+    }
 
     /* 공통 메뉴 (모든 페이지에 같은 모양으로 넣는다) */
     .topnav {
@@ -561,13 +578,16 @@
     </form>
   </dialog>
 
-  <!-- 알람 보낼 때 마지막 백업이 오래됐으면 백업할지 묻는다 -->
-  <dialog id="backupAsk">
-    <h3>백업도 할까요?</h3>
-    <p class="backup-ask-text" id="backupAskText"></p>
+  <!-- 알람 보내기 확인 창. 마지막 백업이 오래됐으면 같은 창에서 백업도 고르게 한다 -->
+  <dialog id="alarmSend">
+    <h3 id="alarmSendTitle"></h3>
+    <p class="alarm-list" id="alarmList"></p>
+    <p class="backup-note" id="alarmBackupNote" hidden></p>
     <div class="dialog-buttons">
-      <button type="button" class="secondary" id="alarmOnly">알람만 보내기</button>
-      <button type="button" id="backupThenAlarm">백업하고 알람 보내기</button>
+      <button type="button" class="secondary" id="alarmCancel">취소</button>
+      <span class="spacer"></span>
+      <button type="button" id="alarmOnly">보내기</button>
+      <button type="button" id="backupThenAlarm" hidden>백업하고 알람 보내기</button>
     </div>
   </dialog>
 
@@ -1461,20 +1481,22 @@
         const title = todo.text.replace(/[|\r\n]+/g, " ").trim();
         return `${toDateStr(at)} ${hm(at)}|${title} (${todo.startTime} 시작)`;
       });
-      const preview = alarms.map(({ todo, at }) => `${hm(at)}  ${todo.text}`).join("\n");
-      if (!confirm(`알람 ${alarms.length}개를 단축어 "${ALARM_SHORTCUT}"로 보낼까요?\n\n${preview}`)) return;
+      pendingAlarmPayload = lines.join("\n");
 
-      const payload = lines.join("\n");
-      // 마지막 백업이 오래됐으면 단축어로 넘어가기 전에 백업할지 묻는다
-      if (isBackupDue()) {
-        pendingAlarmPayload = payload;
-        const days = daysSinceBackup();
-        backupAskText.textContent = (days === null ? "아직 백업한 적이 없어요." : `마지막 백업이 ${days}일 전이에요.`) +
-          "\n백업 파일을 저장한 뒤 알람을 보낼 수 있어요.";
-        backupAsk.showModal();
-        return;
-      }
-      sendToShortcut(payload);
+      // 확인 창 하나에서 보낼 알람을 보여주고, 백업이 오래됐으면 백업하고 보내기도 고르게 한다
+      $("alarmSendTitle").textContent = `알람 ${alarms.length}개를 단축어 "${ALARM_SHORTCUT}"으로 보낼까요?`;
+      $("alarmList").textContent = alarms.map(({ todo, at }) => `${hm(at)}  ${todo.text}`).join("\n");
+      const due = isBackupDue();
+      const days = daysSinceBackup();
+      const note = $("alarmBackupNote");
+      note.hidden = !due;
+      note.textContent = (days === null ? "아직 백업한 적이 없어요." : `마지막 백업이 ${days}일 전이에요.`) +
+        " 백업 파일을 저장한 뒤 알람을 보낼 수 있어요.";
+      $("backupThenAlarm").hidden = !due;
+      const onlyBtn = $("alarmOnly");
+      onlyBtn.textContent = due ? "알람만 보내기" : "보내기";
+      onlyBtn.className = due ? "secondary" : "";
+      alarmSend.showModal();
     });
 
     function sendToShortcut(payload) {
@@ -1489,9 +1511,8 @@
     const BACKUP_JSON_KEYS = ["calendarTodos", "calendarSeries", "dailyReviews", "diaryEntries"];
     const BACKUP_TEXT_KEYS = ["calendarView", "calendarLayout"];
     const BACKUP_DUE_DAYS = 7;
-    const backupAsk = $("backupAsk");
-    const backupAskText = $("backupAskText");
-    let pendingAlarmPayload = null;
+    const alarmSend = $("alarmSend");
+    let pendingAlarmPayload = null; // 확인 창에서 고르기를 기다리는 알람 글
 
     function loadLastBackup() {
       try {
@@ -1568,20 +1589,22 @@
     }
 
     $("alarmOnly").addEventListener("click", () => {
-      backupAsk.close();
-      if (pendingAlarmPayload) sendToShortcut(pendingAlarmPayload);
+      const payload = pendingAlarmPayload;
       pendingAlarmPayload = null;
+      alarmSend.close();
+      if (payload) sendToShortcut(payload);
     });
     $("backupThenAlarm").addEventListener("click", async () => {
       const payload = pendingAlarmPayload;
       pendingAlarmPayload = null;
-      backupAsk.close();
+      alarmSend.close();
       // 공유 창을 닫아(취소해)도 알람은 보낸다
       await exportBackup();
       if (payload) sendToShortcut(payload);
     });
-    // 창을 그냥 닫으면(Esc 등) 아무것도 보내지 않는다
-    backupAsk.addEventListener("close", () => { pendingAlarmPayload = null; });
+    $("alarmCancel").addEventListener("click", () => alarmSend.close());
+    // 창을 그냥 닫으면(취소, Esc 등) 아무것도 보내지 않는다
+    alarmSend.addEventListener("close", () => { pendingAlarmPayload = null; });
 
     render();
   </script>
