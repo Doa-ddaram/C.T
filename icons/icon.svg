@@ -1,6 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <!-- C.T 앱 아이콘 원본 (일반: 둥근 사각형). PNG는 이 그림을 그대로 뽑은 것이다 -->
+  <!-- C.T 앱 아이콘 원본 (일반: 둥근 사각형). 파란 바탕에 흰 달력과 체크. PNG는 이 그림을 그대로 뽑은 것이다 -->
   <rect width="512" height="512" rx="112" fill="#2563eb"/>
-  <rect x="96" y="120" width="320" height="34" rx="17" fill="#fff" opacity="0.35"/>
-  <text x="256" y="346" font-family="Ubuntu, 'DejaVu Sans', Arial, sans-serif" font-size="176" font-weight="700" fill="#fff" text-anchor="middle" letter-spacing="-4">C.T</text>
+  <rect x="104" y="128" width="304" height="272" rx="40" fill="#fff"/>
+  <path d="M104 168a40 40 0 0 1 40-40h224a40 40 0 0 1 40 40v40H104z" fill="#93c5fd"/>
+  <rect x="164" y="96" width="28" height="72" rx="14" fill="#1e3a8a"/>
+  <rect x="320" y="96" width="28" height="72" rx="14" fill="#1e3a8a"/>
+  <path d="M188 304l48 48 92-100" fill="none" stroke="#2563eb" stroke-width="36" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

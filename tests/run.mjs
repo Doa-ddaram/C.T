@@ -139,7 +139,7 @@ function makeTools(browser, base, server) {
   const port = server.address().port;
   const serverOff = () => new Promise((r) => { server.close(() => r()); server.closeAllConnections(); });
   const serverOn = () => new Promise((r) => server.listen(port, "127.0.0.1", r));
-  return { ev, go, shot, resize, reset, setData, getData, errors, send: browser.send, serverOff, serverOn };
+  return { ev, go, shot, resize, reset, setData, getData, errors, send: browser.send, on: browser.on, serverOff, serverOn };
 }
 
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
@@ -288,6 +288,7 @@ const tests = [
     eq(await t.ev(`document.getElementById("openBackup").classList.contains("due")`), true, "백업한 적 없으면 빨간 점");
     await t.ev(`document.getElementById("openBackup").click(); 1`);
     eq(await t.ev(`document.getElementById("backupDrawer").open`), true, "백업 창 열림");
+    await sleep(400); // 오른쪽에서 밀려 나오는 움직임(0.2초)이 끝난 뒤 찍는다
     await t.shot("backup-drawer");
     await t.setData({ lastBackupAt: String(Date.now()) });
     await t.go("index.html");
@@ -318,6 +319,136 @@ const tests = [
       [true, true, true, "보내기"], "3일 전에 백업했으면 보내기만");
     await t.shot("alarm-send");
     eq(t.errors, [], "자바스크립트 오류");
+  }],
+
+  ["알람: 취소하거나 Esc로 닫으면 아무것도 보내지 않고, 보내기는 정해진 형식으로 단축어에 넘긴다", async (t) => {
+    await t.reset();
+    const at = new Date(Date.now() + 3 * 3600000);
+    const start = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+    const ring = new Date(at.getTime() - 60 * 60000);
+    // 제목 안의 | 와 줄바꿈은 공백으로 바뀌어야 한다
+    await t.setData({ lastBackupAt: String(Date.now()), calendarTodos: [
+      todo({ id: 5, text: "회의|준비\n자료", date: ymd(at), startTime: start, alarmBefore: 60 }),
+      todo({ id: 6, text: "끝난 일", date: ymd(at), startTime: start, alarmBefore: 0, done: true }),
+      todo({ id: 7, text: "취소된 일", date: ymd(at), startTime: start, alarmBefore: 0, canceled: true }),
+      todo({ id: 8, text: "먼 일", date: ymd(new Date(Date.now() + 3 * 86400000)), startTime: "09:00", alarmBefore: 0 }),
+    ] });
+    await t.go("calendar.html");
+    // 단축어 주소로 가는 것과 클립보드 복사를 모두 기록한다
+    const navs = [];
+    t.on((msg) => {
+      if (msg.method === "Page.frameRequestedNavigation" || msg.method === "Page.frameScheduledNavigation" || msg.method === "Page.frameStartedNavigating") {
+        if (String(msg.params.url).startsWith("shortcuts:")) navs.push(msg.params.url);
+      }
+    });
+    const hook = `window.__clip = []; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (s) => { window.__clip.push(s); return Promise.resolve(); } } }); 1`;
+    await t.ev(hook);
+
+    // 1) 취소 버튼
+    await t.ev(`document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`["회의", "끝난 일", "취소된 일", "먼 일"].map((w) => document.getElementById("alarmList").textContent.includes(w))`),
+      [true, false, false, false], "완료·취소·24시간 밖 알람은 목록에서 빠짐");
+    await t.ev(`document.getElementById("alarmCancel").click(); 1`);
+    await sleep(300);
+    eq([await t.ev(`window.__clip`), navs.length], [[], 0], "취소하면 클립보드·단축어 모두 보내지 않음");
+
+    // 2) Esc 키로 닫기
+    await t.ev(`document.getElementById("sendAlarms").click(); 1`);
+    for (const type of ["keyDown", "keyUp"]) {
+      await t.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    }
+    await sleep(300);
+    eq(await t.ev(`document.getElementById("alarmSend").open`), false, "Esc로 창이 닫힘");
+    // 닫은 뒤 버튼을 다시 눌러도(창 밖에서 보내기 버튼이 눌리는 일) 예전 알람이 남아 있으면 안 된다
+    await t.ev(`document.getElementById("alarmOnly").click(); 1`);
+    await sleep(300);
+    eq([await t.ev(`window.__clip`), navs.length], [[], 0], "Esc로 닫으면 보내지 않음");
+
+    // 3) 보내기
+    await t.ev(`document.getElementById("sendAlarms").click(); 1`);
+    eq(await t.ev(`document.getElementById("alarmOnly").textContent`), "보내기", "최근 백업이면 보내기 버튼");
+    await t.ev(`document.getElementById("alarmOnly").click(); 1`);
+    await sleep(500);
+    const want = `${ymd(ring)} ${pad(ring.getHours())}:${pad(ring.getMinutes())}|회의 준비 자료 (${start} 시작)`;
+    const clip = (await t.ev(`window.__clip`).catch(() => null)) || [];
+    eq(clip, [want], "클립보드에 복사된 알람 글");
+    if (navs.length) {
+      const u = new URL(navs[0]);
+      eq([u.searchParams.get("name"), u.searchParams.get("input"), u.searchParams.get("text")], ["할일 알람", "text", want], "단축어 주소");
+    } else {
+      console.log("      (참고: 테스트 브라우저가 shortcuts:// 이동 이벤트를 보내지 않아 주소는 확인하지 못함)");
+    }
+  }],
+
+  ["알람: 백업이 7일 넘었을 때 알람만 보내기는 백업 없이 보낸다", async (t) => {
+    await t.reset();
+    const at = new Date(Date.now() + 2 * 3600000);
+    const old = String(Date.now() - 8 * 86400000);
+    await t.setData({ lastBackupAt: old, calendarTodos: [todo({ id: 5, text: "약", date: ymd(at), startTime: `${pad(at.getHours())}:${pad(at.getMinutes())}`, alarmBefore: 0 })] });
+    await t.go("calendar.html");
+    await t.ev(`window.__clip = []; Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (s) => { window.__clip.push(s); return Promise.resolve(); } } });
+      window.__shared = 0; navigator.share = () => { window.__shared++; return Promise.resolve(); }; 1`);
+    await t.ev(`document.getElementById("sendAlarms").click(); 1`);
+    const st = await t.ev(`(() => { const $ = (i) => document.getElementById(i);
+      const btns = [...document.querySelectorAll("#alarmSend .dialog-buttons button")].filter(b => !b.hidden).map(b => b.textContent.trim());
+      return { open: $("alarmSend").open, note: $("alarmBackupNote").hidden ? null : $("alarmBackupNote").textContent, btns }; })()`);
+    eq(st.open, true, "창이 열림");
+    eq(st.btns, ["취소", "알람만 보내기", "백업하고 알람 보내기"], "백업이 오래됐을 때 버튼 구성");
+    assert(st.note && st.note.includes("8일"), `백업 안내에 지난 날수가 보여야 함: ${st.note}`);
+    eq(await t.ev(`document.querySelectorAll("dialog[open]").length`), 1, "확인 창은 하나만");
+    await t.ev(`document.getElementById("alarmOnly").click(); 1`);
+    await sleep(400);
+    eq((await t.ev(`window.__clip`)).length, 1, "알람만 보내기는 알람을 보냄");
+    eq(await t.ev(`window.__shared`), 0, "알람만 보내기는 백업 파일을 만들지 않음");
+    eq(String(await t.getData("lastBackupAt")), old, "마지막 백업 시각은 그대로");
+  }],
+
+  ["메인: 도움말 항목 네 개와 앱으로 설치하기 안내", async (t) => {
+    await t.reset();
+    await t.go("index.html");
+    eq(await t.ev(`[...document.querySelectorAll("details > summary")].map(s => s.textContent.trim())`),
+      ["⏰ 알람 연결 — 아이폰", "⏰ 알람 연결 — 갤럭시", "💾 백업하기", "📱 앱으로 설치하기"], "도움말 항목");
+    const body = await t.ev(`(() => { const d = [...document.querySelectorAll("details")].find(x => x.querySelector("summary").textContent.includes("앱으로 설치")); d.open = true; d.scrollIntoView(); return d.textContent; })()`);
+    for (const word of ["앱 설치", "홈 화면에 추가", "갤럭시", "아이폰", "PC", "백업"]) {
+      assert(body.includes(word), `앱 설치 도움말에 "${word}"가 없습니다`);
+    }
+    const over = await t.ev("document.documentElement.scrollWidth - document.documentElement.clientWidth");
+    assert(over <= 1, `도움말을 펼치면 가로로 ${over}px 넘칩니다`);
+    await t.shot("help-install");
+  }],
+
+  ["앱 설치: 아이콘 PNG 형식·크기가 연결된 곳과 맞고, 서비스 워커가 모두 저장한다", async (t) => {
+    // 파일 자체를 읽어 PNG 머리글(IHDR)의 가로·세로를 본다
+    const pngSize = (rel) => {
+      const b = fs.readFileSync(path.join(ROOT, rel));
+      assert(b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), `${rel}는 PNG 파일이 아닙니다`);
+      return `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`;
+    };
+    const m = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.webmanifest"), "utf8"));
+    const all = [...m.icons, ...m.shortcuts.flatMap((s) => s.icons || [])];
+    for (const i of all) eq(pngSize(i.src), i.sizes, `${i.src} (manifest ${i.sizes})`);
+    eq(pngSize("icons/apple-touch-icon.png"), "180x180", "아이폰 홈 화면 아이콘");
+    for (const page of PAGES) {
+      const html = fs.readFileSync(path.join(ROOT, page), "utf8");
+      const fav = html.match(/<link rel="icon"[^>]*sizes="(\d+x\d+)"[^>]*href="([^"]+)"/);
+      assert(fav, `${page}: 파비콘 연결이 없습니다`);
+      eq(pngSize(fav[2]), fav[1], `${page} 파비콘 크기`);
+    }
+    for (const svg of ["icons/icon.svg", "icons/icon-maskable.svg"]) {
+      assert(/<svg[\s>]/.test(fs.readFileSync(path.join(ROOT, svg), "utf8")), `${svg} 원본이 SVG가 아닙니다`);
+    }
+    // maskable 아이콘은 가장자리가 잘려도 되도록 네 귀퉁이까지 배경이 칠해져 있어야 한다
+    await t.reset();
+    const corners = await t.ev(`new Promise((ok) => { const img = new Image(); img.onload = () => {
+      const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const g = c.getContext("2d"); g.drawImage(img, 0, 0); const w = c.width - 1;
+      ok([[0,0],[w,0],[0,w],[w,w]].map(([x,y]) => g.getImageData(x, y, 1, 1).data[3])); };
+      img.onerror = () => ok("열리지 않음"); img.src = "icons/icon-maskable-512.png"; })`);
+    eq(corners, [255, 255, 255, 255], "maskable 아이콘 귀퉁이 불투명");
+    // 서비스 워커 저장 목록에 아이콘·manifest가 모두 들어 있어야 오프라인에서도 아이콘이 보인다
+    const sw = fs.readFileSync(path.join(ROOT, "sw.js"), "utf8");
+    const files = new Set([...all.map((i) => i.src), "icons/apple-touch-icon.png", "icons/favicon-32.png", "manifest.webmanifest", ...PAGES]);
+    for (const f of files) assert(sw.includes(`"./${f}"`), `sw.js APP_FILES에 ${f}가 없습니다`);
   }],
 
   ["하루 마무리·일기: 자동 저장", async (t) => {
